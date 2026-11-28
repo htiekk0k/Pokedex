@@ -7,31 +7,31 @@ Actors
 - **Android services**: text-to-speech, speech recognition, camera and gallery, package installer (secondary).
 - **GitHub Releases**: hosts each new APK build (secondary).
 
-Mermaid has no native UML use-case notation, so use cases are drawn as rounded nodes inside the system boundary; dashed arrows are «include» / «extend» relationships.
+Mermaid has no native UML use-case notation, so use cases are drawn as rounded boxes inside the system boundary; dashed arrows are «include» / «extend» relationships.
 
 ```mermaid
 flowchart LR
-  user(["👤 User"])
-  lens(["🔍 Google Lens"])
-  data(["🗄 Data sources<br/>PokéAPI · Showdown · data.pkmn.cc"])
-  android(["📱 Android services<br/>TTS · speech · camera"])
+  user("User")
+  lens("Google Lens")
+  data("Data sources<br/>PokéAPI · Showdown · data.pkmn.cc")
+  android("Android services<br/>TTS · speech · camera")
 
   subgraph sys["Pokédex app"]
     direction TB
-    UC01(["UC-01 Browse & search"])
-    UC02(["UC-02 Filter & sort"])
-    UC03(["UC-03 Voice search"])
-    UC04(["UC-04 Identify with Lens"])
-    UC05(["UC-05 Look up from another app"])
-    UC06(["UC-06 View Pokémon page"])
-    UC07(["UC-07 Read entry aloud"])
-    UC08(["UC-08 View moves for a game"])
-    UC09(["UC-09 View Smogon sets"])
-    UC10(["UC-10 Set default rules & format"])
-    UC11(["UC-11 Manage settings & saved data"])
-    UC12(["UC-12 Update the app"])
-    MATCH(["Match Pokémon name"])
-    FETCH(["Fetch & cache data"])
+    UC01("UC-01 Browse & search")
+    UC02("UC-02 Filter & sort")
+    UC03("UC-03 Voice search")
+    UC04("UC-04 Identify with Lens")
+    UC05("UC-05 Look up from another app")
+    UC06("UC-06 View Pokémon page")
+    UC07("UC-07 Read entry aloud")
+    UC08("UC-08 View moves for a game")
+    UC09("UC-09 View Smogon sets")
+    UC10("UC-10 Set default rules & format")
+    UC11("UC-11 Manage settings & saved data")
+    UC12("UC-12 Update the app")
+    MATCH("Match Pokémon name")
+    FETCH("Fetch & cache data")
   end
 
   user --- UC01 & UC02 & UC03 & UC04 & UC05 & UC06 & UC07 & UC08 & UC09 & UC10 & UC11 & UC12
@@ -54,7 +54,7 @@ flowchart LR
   UC07 --- android
   UC04 --- android
   UC12 -. "«extend»" .-> UC11
-  UC12 --- github(["🐙 GitHub Releases"])
+  UC12 --- github("GitHub Releases")
   UC12 --- android
 ```
 

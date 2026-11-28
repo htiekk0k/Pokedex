@@ -37,6 +37,12 @@ See [`docs/`](docs/README.md): Software Requirements Specification, use case, ac
 - `.github/workflows/build.yml`: builds and releases the APK
 - `docs/`: SRS and UML diagrams
 
-The signing key in `app/pokedex.keystore` is only for this personal app, so updates install over each other.
+## Signing
+
+Releases are signed with a private key. Only an encrypted copy is in the repo (`app/signing/release.keystore.enc`); GitHub Actions unlocks it with the `SIGNING_PASSWORD` secret (Settings → Secrets and variables → Actions). Every build is checked to be signed with that key, and its SHA-256 is published next to the APK so the in-app updater can verify the download.
+
+## Tests
+
+`tests/` holds screen tests (Playwright, with sample data in `tests/fixtures`) and data tests; `app/src/test/` holds JUnit tests for the on-disk cache. GitHub Actions runs them all before every build. To run the screen tests locally: `cd tests && npm install && npx playwright install chromium && npm test`.
 
 Pokémon and related names are trademarks of Nintendo, Creatures Inc. and GAME FREAK inc. This project is not affiliated with them.

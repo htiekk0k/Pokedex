@@ -6,3 +6,14 @@ local.properties
 *.iml
 .DS_Store
 captures/
+
+# Signing keys: only the encrypted copy (app/signing/*.enc) belongs in Git
+*.keystore
+*.jks
+
+# Downloaded during the build (see .github/workflows/build.yml)
+app/src/main/assets/www/fonts/
+
+# Test tooling
+tests/node_modules/
+tests/package-lock.json

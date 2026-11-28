@@ -5,30 +5,32 @@ import android.webkit.WebResourceResponse;
 
 import java.io.ByteArrayInputStream;
 import java.io.File;
-import java.io.FileInputStream;
-import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
 import java.util.HashMap;
 import java.util.Map;
 
 /**
- * Fetches https resources for the web UI and keeps a copy on the phone, so
- * every Pokémon you've opened works offline afterwards.
+ * Fetches https resources for the web UI and keeps a copy on the phone (see {@link CacheStore}),
+ * so everything you've opened works offline afterwards.
  *  ttl  > 0 : refetch when the copy is older than ttl seconds (falls back to the copy offline)
  *  ttl <= 0 : keep forever
+ * The store lives in files/ (not cache/) so Android doesn't silently wipe offline data, and it is
+ * excluded from Google Drive backups (res/xml/backup_rules.xml, data_extraction_rules.xml).
  */
 class NetCache {
-    private final File dir;
+    static final long MAX_TOTAL = 250L * 1024 * 1024;   // evict least-recently-used above this…
+    static final long TARGET_TOTAL = 200L * 1024 * 1024; // …down to this
+    static final long MAX_ENTRY = 60L * 1024 * 1024;     // largest single download kept
+    static final int MAX_IMAGE_BYTES = 15 * 1024 * 1024; // largest image loaded into memory to shrink
+
+    private final CacheStore store;
 
     NetCache(Context ctx) {
-        dir = new File(ctx.getFilesDir(), "net");
-        //noinspection ResultOfMethodCallIgnored
-        dir.mkdirs();
+        store = new CacheStore(new File(ctx.getFilesDir(), "net"), MAX_TOTAL, TARGET_TOTAL, MAX_ENTRY);
     }
 
     WebResourceResponse fetch(String url, long ttlSeconds) { return fetch(url, ttlSeconds, 0); }
@@ -36,62 +38,52 @@ class NetCache {
     /** width > 0: images are shrunk to that many pixels wide before saving (small, fast thumbnails). */
     WebResourceResponse fetch(String url, long ttlSeconds, int width) {
         if (url == null || !url.startsWith("https://")) return error(400, "Bad url");
-        String key = sha1(width > 0 ? url + "#w" + width : url);
-        File body = new File(dir, key);
-        File meta = new File(dir, key + ".type");
+        String key = CacheStore.sha1(width > 0 ? url + "#w" + width : url);
 
-        boolean have = body.exists() && meta.exists();
-        if (have) {
-            long age = System.currentTimeMillis() - body.lastModified();
-            if (ttlSeconds <= 0 || age < ttlSeconds * 1000L) return serve(body, meta);
-        }
+        // Same URL: one download at a time; the others then read the fresh copy.
+        synchronized (store.lockFor(key)) {
+            CacheStore.Entry have = store.read(key);
+            if (CacheStore.isFresh(have, ttlSeconds, System.currentTimeMillis())) return serve(have);
 
-        HttpURLConnection c = null;
-        try {
-            c = (HttpURLConnection) new URL(url).openConnection();
-            c.setConnectTimeout(15000);
-            c.setReadTimeout(45000);
-            c.setInstanceFollowRedirects(true);
-            c.setRequestProperty("User-Agent", "PersonalPokedexApp/1.0 (Android)");
-            int code = c.getResponseCode();
-            if (code != 200) {
-                if (have) return serve(body, meta);
-                return error(code == 404 ? 404 : 502, "HTTP " + code);
-            }
-            String type = c.getContentType();
-            if (type == null) type = mimeFor(url);
-            File tmp = File.createTempFile(key, ".part", dir);
-            if (width > 0 && type.startsWith("image/")) {
-                byte[] raw;
-                try (InputStream in = c.getInputStream()) { raw = readAll(in); }
-                byte[] small = shrink(raw, width);
-                if (small != null) { raw = small; type = "image/png"; }
-                try (FileOutputStream out = new FileOutputStream(tmp)) { out.write(raw); }
-            } else {
-                try (InputStream in = c.getInputStream(); FileOutputStream out = new FileOutputStream(tmp)) {
-                    byte[] buf = new byte[16384];
-                    int n;
-                    while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+            HttpURLConnection c = null;
+            try {
+                c = (HttpURLConnection) new URL(url).openConnection();
+                c.setConnectTimeout(15000);
+                c.setReadTimeout(45000);
+                c.setInstanceFollowRedirects(true);
+                c.setRequestProperty("User-Agent", "PersonalPokedexApp/1.0 (Android)");
+                int code = c.getResponseCode();
+                if (code != 200) {
+                    if (have != null) return serve(have);
+                    return error(code == 404 ? 404 : 502, "HTTP " + code);
                 }
+                String type = c.getContentType();
+                if (type == null) type = mimeFor(url);
+                long now = System.currentTimeMillis();
+                CacheStore.Entry fresh;
+                if (width > 0 && type.startsWith("image/")) {
+                    byte[] raw;
+                    try (InputStream in = c.getInputStream()) { raw = readCapped(in, MAX_IMAGE_BYTES); }
+                    byte[] small = shrink(raw, width);
+                    if (small != null) { raw = small; type = "image/png"; }
+                    fresh = store.write(key, type, new ByteArrayInputStream(raw), now);
+                } else {
+                    try (InputStream in = c.getInputStream()) { fresh = store.write(key, type, in, now); }
+                }
+                return serve(fresh);
+            } catch (IOException e) {
+                if (have != null) return serve(have);
+                return error(504, "Offline");
+            } finally {
+                if (c != null) c.disconnect();
             }
-            try (FileOutputStream out = new FileOutputStream(meta)) {
-                out.write(type.getBytes(StandardCharsets.UTF_8));
-            }
-            if (body.exists()) //noinspection ResultOfMethodCallIgnored
-                body.delete();
-            if (!tmp.renameTo(body)) return error(500, "Cache write failed");
-            return serve(body, meta);
-        } catch (IOException e) {
-            if (have) return serve(body, meta);
-            return error(504, "Offline");
-        } finally {
-            if (c != null) c.disconnect();
         }
     }
 
-    private WebResourceResponse serve(File body, File meta) {
+    private WebResourceResponse serve(CacheStore.Entry e) {
         try {
-            String type = readSmall(meta);
+            CacheStore.Opened o = store.open(e);
+            String type = o.type;
             String mime = type;
             String enc = null;
             int semi = type.indexOf(';');
@@ -104,8 +96,8 @@ class NetCache {
             Map<String, String> h = new HashMap<>();
             h.put("Access-Control-Allow-Origin", "*");
             h.put("Cache-Control", "no-store");
-            return new WebResourceResponse(mime, enc, 200, "OK", h, new FileInputStream(body));
-        } catch (IOException e) {
+            return new WebResourceResponse(mime, enc, 200, "OK", h, o.body);
+        } catch (IOException ex) {
             return error(500, "Cache read failed");
         }
     }
@@ -117,20 +109,9 @@ class NetCache {
                 new ByteArrayInputStream(msg.getBytes(StandardCharsets.UTF_8)));
     }
 
-    long clear() {
-        long freed = 0;
-        File[] files = dir.listFiles();
-        if (files != null) for (File f : files) { freed += f.length(); //noinspection ResultOfMethodCallIgnored
-            f.delete(); }
-        return freed;
-    }
+    long clear() { return store.clear(); }
 
-    long size() {
-        long total = 0;
-        File[] files = dir.listFiles();
-        if (files != null) for (File f : files) total += f.length();
-        return total;
-    }
+    long size() { return store.size(); }
 
     static String mimeFor(String path) {
         String p = path.toLowerCase();
@@ -146,14 +127,19 @@ class NetCache {
         if (p.endsWith(".jpg") || p.endsWith(".jpeg")) return "image/jpeg";
         if (p.endsWith(".webp")) return "image/webp";
         if (p.endsWith(".woff2")) return "font/woff2";
+        if (p.endsWith(".ttf")) return "font/ttf";
         return "application/octet-stream";
     }
 
-    private static byte[] readAll(InputStream in) throws IOException {
+    /** Reads at most `limit` bytes; throws if the stream is larger (protects memory). */
+    static byte[] readCapped(InputStream in, int limit) throws IOException {
         java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
         byte[] buf = new byte[16384];
         int n;
-        while ((n = in.read(buf)) > 0) bos.write(buf, 0, n);
+        while ((n = in.read(buf)) > 0) {
+            if (bos.size() + n > limit) throw new IOException("Too large");
+            bos.write(buf, 0, n);
+        }
         return bos.toByteArray();
     }
 
@@ -179,26 +165,6 @@ class NetCache {
             return bos.toByteArray();
         } catch (Throwable t) {
             return null;
-        }
-    }
-
-    private static String readSmall(File f) throws IOException {
-        try (FileInputStream in = new FileInputStream(f)) {
-            byte[] b = new byte[(int) Math.min(f.length(), 512)];
-            int n = in.read(b);
-            return new String(b, 0, Math.max(n, 0), StandardCharsets.UTF_8);
-        }
-    }
-
-    private static String sha1(String s) {
-        try {
-            MessageDigest md = MessageDigest.getInstance("SHA-1");
-            byte[] d = md.digest(s.getBytes(StandardCharsets.UTF_8));
-            StringBuilder sb = new StringBuilder();
-            for (byte x : d) sb.append(String.format("%02x", x));
-            return sb.toString();
-        } catch (Exception e) {
-            return Integer.toHexString(s.hashCode());
         }
     }
 }

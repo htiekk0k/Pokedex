@@ -1,0 +1,11 @@
+{
+  "name": "pokedex-tests",
+  "private": true,
+  "description": "Automated checks run by GitHub Actions before every build",
+  "scripts": {
+    "test": "node --test --test-concurrency=1 unit/*.test.js ui/*.test.js"
+  },
+  "devDependencies": {
+    "playwright": "1.63.0"
+  }
+}

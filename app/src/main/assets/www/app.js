@@ -373,7 +373,7 @@ function errorCard(err, act) {
 
 function heroHTML() {
   const {e, species, pokemon} = cur;
-  const types = pokemon ? typesAt(pokemon, S.gen) : D.typesInGen(e.types, S.gen);
+  const types = pokemon ? typesAt(pokemon, S.gen) : e.types;
   const other = pokemon && pokemon.sprites && pokemon.sprites.other;
   const art = other && ((other['official-artwork'] || {}).front_default || (other.home || {}).front_default);
   const urls = art ? [art, spriteOf(e)[1]] : spriteOf(e);
@@ -516,11 +516,6 @@ const PREF_VG = {1:'yellow', 2:'crystal', 3:'emerald', 4:'platinum', 5:'black-2-
   7:'ultra-sun-ultra-moon', 8:'sword-shield', 9:'scarlet-violet'};
 const METHOD = {'level-up':'Level up', machine:'TM / HM / TR', egg:'Egg moves', tutor:'Move tutor'};
 
-// <optgroup> per generation, newest generation first
-function byGen(items, genOf, render) {
-  const gens = [...new Set(items.map(genOf))].sort((a, b) => b - a);
-  return gens.map(g => `<optgroup label="Gen ${D.ROMAN[g] || g}">${items.filter(x => genOf(x) === g).slice().reverse().map(render).join('')}</optgroup>`).join('');
-}
 // In-app picker (Android's native dropdown handles grouped lists poorly).
 let pickerCb = null;
 const pickBtn = (act, label, text) => `<div class="field"><span class="field-label">${label}</span><button type="button" class="select-btn" data-act="${act}"><span>${esc(text)}</span><span aria-hidden="true">▾</span></button></div>`;
@@ -1184,22 +1179,11 @@ document.addEventListener('click', ev => {
   if (d.url) { if (N) N.openUrl(d.url); else window.open(d.url, '_blank'); return; }
   if (d.copyset !== undefined && cur && cur.sets) { openExport(+d.copyset); return; }
   if (d.xk && exportState) { exportState.picks[d.xk] = +d.xi; refreshExport(); return; }
-  if (d.gen) {
-    S.gen = +d.gen; save(); smogonRules = null;
-    $$('.gen-btn').forEach(b => b.setAttribute('aria-pressed', +b.dataset.gen === S.gen));
-    $('#genGames').textContent = D.GENS[S.gen].games;
-    if (cur) { cur.vg = null; cur.version = null; cur.fmt = null; }
-    renderHome();
-    if (!$('#detail').hidden && cur && cur.species) renderDetail();
-    return;
-  }
   switch (d.act) {
     case 'back': if (history.length > 1) history.back(); else location.hash = ''; break;
     case 'speak': speakEntry(); break;
     case 'close-sheet': closeSheet(); break;
     case 'voice': if (N) N.listen(); else alertSheet('Voice search works in the Android app.'); break;
-    case 'camera': if (N) N.scan('camera'); else alertSheet('Card scanning works in the Android app.'); break;
-    case 'gallery': if (N) N.scan('gallery'); else alertSheet('Reading pictures works in the Android app.'); break;
     case 'lens': lensSheet(); break;
     case 'export-copy': if (exportState) { copyText(showdownExport(exportState.set, exportState.picks)); if (N) N.toast('Copied for Showdown'); else t.lastChild.textContent = 'Copied'; closeSheet(); exportState = null; } break;
     case 'update-check': checkForUpdates(false); break;
@@ -1242,13 +1226,10 @@ $('#settingsBtn').addEventListener('click', settingsSheet);
 $('#settingsBtn2').addEventListener('click', settingsSheet);
 document.addEventListener('change', ev => {
   const t = ev.target;
-  if (t.id === 'vgSel') { cur.vg = t.value; renderPane(); }
-  if (t.id === 'verSel') { cur.version = t.value; stopSpeaking(); renderPane(); }
   if (t.id === 'autoRead') { S.autoRead = t.checked; save(); }
   if (t.id === 'autoUpdate') { S.autoUpdate = t.checked; save(); }
   if (t.id === 'fmtSel') { S.format = t.value; save(); if (cur) cur.fmt = null; }
   if (t.id === 'rulesSel') { S.smogonRules = t.value || null; save(); smogonRules = null; if (cur) cur.fmt = null; }
-  if (t.id === 'fmtPick') { cur.fmt = t.value; renderPane(); }
 });
 document.addEventListener('input', ev => {
   const t = ev.target;

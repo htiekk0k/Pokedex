@@ -9,7 +9,30 @@ permissions:
   contents: write
 
 jobs:
+  # 1. Screen and data tests. A failure here stops the build, so a broken app never reaches your phone.
+  test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: tests
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install test tools
+        run: |
+          npm install --no-audit --no-fund
+          npx playwright install --with-deps chromium
+
+      - name: Run tests
+        run: npm test
+
+  # 2. Unit tests for the Android code, then the signed APK.
   build:
+    needs: test
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -19,17 +42,53 @@ jobs:
           distribution: temurin
           java-version: 17
 
-      - name: Build signed APK
+      - name: Bundle the Chakra Petch font (SIL Open Font License)
+        run: |
+          dir=app/src/main/assets/www/fonts
+          mkdir -p "$dir"
+          base=https://raw.githubusercontent.com/google/fonts/main/ofl/chakrapetch
+          for w in Medium SemiBold Bold; do
+            curl -fsSL --retry 3 -o "$dir/ChakraPetch-$w.ttf" "$base/ChakraPetch-$w.ttf"
+          done
+          curl -fsSL --retry 3 -o "$dir/OFL.txt" "$base/OFL.txt"
+          ls -la "$dir"
+
+      - name: Unlock the signing key
+        env:
+          SIGNING_PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
+        run: |
+          if [ -z "$SIGNING_PASSWORD" ]; then
+            echo "::error::The SIGNING_PASSWORD secret is missing. Add it in Settings → Secrets and variables → Actions."
+            exit 1
+          fi
+          openssl enc -d -aes-256-cbc -pbkdf2 -iter 300000 \
+            -in app/signing/release.keystore.enc -out "$RUNNER_TEMP/release.keystore" -pass env:SIGNING_PASSWORD
+          echo "SIGNING_KEYSTORE=$RUNNER_TEMP/release.keystore" >> "$GITHUB_ENV"
+
+      - name: Unit tests and signed build
+        env:
+          SIGNING_PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
         run: |
           chmod +x gradlew
-          ./gradlew assembleRelease --no-daemon --stacktrace
+          ./gradlew testReleaseUnitTest assembleRelease --no-daemon --stacktrace
           cp app/build/outputs/apk/release/app-release.apk Pokedex.apk
+
+      - name: Check the APK is signed with the release key
+        run: |
+          apksigner="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)/apksigner"
+          "$apksigner" verify --print-certs Pokedex.apk | tee certs.txt
+          grep -q "CN=Pokedex (htiekk0k)" certs.txt || { echo "::error::APK is not signed with the release key"; exit 1; }
+
+      - name: Checksum for the in-app updater
+        run: sha256sum Pokedex.apk | cut -d' ' -f1 > Pokedex.apk.sha256 && cat Pokedex.apk.sha256
 
       - name: Keep APK as a build artifact
         uses: actions/upload-artifact@v4
         with:
           name: Pokedex-apk
-          path: Pokedex.apk
+          path: |
+            Pokedex.apk
+            Pokedex.apk.sha256
 
       - name: Publish as the latest release (easy phone download)
         uses: softprops/action-gh-release@v2
@@ -41,5 +100,7 @@ jobs:
             ${{ github.event.head_commit.message }}
 
             Download **Pokedex.apk** below and open it on your Android phone to install or update.
-          files: Pokedex.apk
+          files: |
+            Pokedex.apk
+            Pokedex.apk.sha256
           make_latest: true

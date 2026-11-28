@@ -85,6 +85,8 @@ stateDiagram-v2
   Stale --> Stale: requested offline (serve stored copy)
   Fresh --> Fresh: requested (serve stored copy)
   Fresh --> Missing: Clear saved data
+  Fresh --> Missing: evicted (least recently used, store over 250 MB)
+  Stale --> Missing: evicted
   Stale --> Missing: Clear saved data
   note right of Fresh
     Time to live

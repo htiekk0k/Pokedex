@@ -3,7 +3,7 @@
 
 | | |
 |---|---|
-| Version | 1.6 (matches app build 21) |
+| Version | 1.7 (matches app build 23) |
 | Date | 26 November 2026 |
 | Owner | htiekk0k |
 | Status | Baseline: describes the implemented system |
@@ -84,7 +84,7 @@ flowchart LR
     subgraph apk[Pokédex APK]
       ui[Web UI<br/>index.html · app.js · data.js]
       shell[Android shell<br/>MainActivity]
-      cache[(NetCache<br/>files/net)]
+      cache[(NetCache · CacheStore<br/>files/net)]
     end
     tts[Text-to-speech engine]
     stt[Speech recognition]
@@ -136,7 +136,7 @@ The app has a single local user; there are no roles or permissions.
 ### 2.5 Design and implementation constraints
 - **C-1** No paid services, AI APIs or API keys.
 - **C-2** Data must come from public, freely accessible sources.
-- **C-3** Distributed as a sideloaded APK built by GitHub Actions. Every build is signed with the same key so updates install over the previous version.
+- **C-3** Distributed as a sideloaded APK built by GitHub Actions. Every build is signed with the same private release key, so updates install over the previous version. The key is stored in the repository only in encrypted form (`app/signing/release.keystore.enc`); its password is a GitHub Actions secret (`SIGNING_PASSWORD`).
 - **C-4** The UI runs inside a WebView with a local origin (`https://appassets.androidplatform.net`). All remote data is fetched by the Java layer, not by the WebView, which avoids cross-origin restrictions.
 - **C-5** Smogon set data is © Smogon and its contributors; the app is for personal use only.
 - **C-6** Pokémon names and artwork are trademarks and copyright of Nintendo, Creatures Inc. and GAME FREAK inc.; the app is fan-made and unaffiliated.
@@ -321,9 +321,12 @@ Priorities: **H** = must have, **M** = should have, **L** = nice to have.
 ### 4.15 Offline cache (all use cases)
 | ID | Requirement | Pri |
 |---|---|---|
-| FR-15.1 | Every remote resource shall be stored on the device after first download. | H |
+| FR-15.1 | Every remote resource shall be stored on the device after first download, as a single file per resource (header with content type and download time, then the body) written to a temporary file and atomically renamed, so type and body always match. | H |
 | FR-15.2 | Freshness: species index 7 days; PokéAPI and move data 30 days; Smogon sets 3 days; images forever. When stale and online, the app shall refresh; when offline, it shall serve the stored copy. | H |
-| FR-15.3 | Thumbnails shall be downscaled before storage (168 px list, 216 px evolution). | M |
+| FR-15.3 | Thumbnails shall be downscaled before storage (168 px list, 216 px evolution). Images larger than 15 MB shall not be loaded into memory. | M |
+| FR-15.4 | Requests for the same resource shall be serialised (one download, others reuse it); different resources download in parallel. | H |
+| FR-15.5 | Saved data shall be limited: above 250 MB the least-recently-used entries are removed down to 200 MB; single downloads over 60 MB are refused. | M |
+| FR-15.6 | *Clear saved data* shall not interrupt downloads in progress. | M |
 
 ### 4.16 In-app updates (UC-12)
 | ID | Requirement | Pri |
@@ -331,10 +334,10 @@ Priorities: **H** = must have, **M** = should have, **L** = nice to have.
 | FR-16.1 | Settings shall show the installed build number and a *Check for updates* button. | H |
 | FR-16.2 | Checking shall read the latest GitHub Release, take the build number from its tag (`build-N`) and compare it with the installed version code. | H |
 | FR-16.3 | If newer, the app shall show the new build number, download size and the release's change description ("What's new"), with *Download and install* and *Later*. Otherwise it shall say the app is up to date. | H |
-| FR-16.4 | The download shall only be accepted from `https://github.com/htiekk0k/Pokedex/…`, show live progress and be stored in the app's private cache. | H |
+| FR-16.4 | The download shall only be accepted from `https://github.com/htiekk0k/Pokedex/…`, show live progress and be stored in the app's private cache. Its SHA-256 shall be compared with the `Pokedex.apk.sha256` file published in the same release; on mismatch the file is deleted and not installed. | H |
 | FR-16.5 | The app shall install the APK through a `PackageInstaller` session and react to its status: open the confirmation dialog on *pending user action*, report success, cancellation or the failure message. If the session can't be created it shall fall back to an `ACTION_VIEW` install request. If installing from this app isn't allowed yet, it shall explain the one-time permission, open the *Install unknown apps* screen and continue automatically on return. | H |
 | FR-16.5a | While installing, the app shall offer *Open installer*, which re-opens the installer from the already downloaded file without downloading again. | M |
-| FR-16.6 | Updates shall install in place (same package name and signing key) so settings and saved data are kept. | H |
+| FR-16.6 | Updates shall install in place (same package name and signing key) so settings and saved data are kept. If Android rejects an update because it is signed with a different key, the app shall explain that the app must be uninstalled and reinstalled. | H |
 | FR-16.7 | When *Check automatically once a day* is on (default), the app shall check at most once per 20 hours on launch and show an *Update available* banner on the home screen instead of interrupting. | M |
 | FR-16.8 | Each release shall include the triggering commit message as its description. | M |
 
@@ -348,14 +351,15 @@ Priorities: **H** = must have, **M** = should have, **L** = nice to have.
 | NFR-2 | Performance | Scrolling the list shall stay smooth (incremental rendering, lazy images, downscaled thumbnails). |
 | NFR-3 | Availability | All previously viewed content shall work with no network. |
 | NFR-4 | Storage | Cached data shall be clearable by the user; thumbnails shall be under ~40 KB each. |
-| NFR-5 | Privacy | The app shall collect no personal data and have no analytics. The clipboard shall be read only during the 15 minutes after a Lens hand-off. Photos stay in the app's private cache. |
-| NFR-6 | Security | Only HTTPS shall be used (cleartext disabled). The WebView shall have file and content access disabled. Only the app's own origin is served from assets; other links open in the browser. |
+| NFR-5 | Privacy | The app shall collect no personal data and have no analytics, and shall contact no servers other than the data sources and GitHub (updates). The display font is bundled in the APK. The clipboard shall be read only during the 15 minutes after a Lens hand-off. Photos stay in the app's private cache. Downloaded Pokémon data is excluded from Google Drive backups and device transfers. |
+| NFR-6 | Security | Only HTTPS shall be used (cleartext disabled). The WebView shall have file and content access disabled. Only plain file names inside `www/` are served from assets (no `..`, backslashes or unusual characters). `Native.openUrl` opens web links (http/https) only. The release key is private (encrypted in the repo, password in GitHub secrets) and CI verifies every APK is signed with it. |
 | NFR-7 | Permissions | Declared permissions shall be limited to `INTERNET` and `REQUEST_INSTALL_PACKAGES` (for in-app updates). Camera and microphone are used through other apps. |
 | NFR-8 | Usability | Touch targets ≥44 dp; type badges use readable text colours; reduced-motion settings disable animations. |
 | NFR-9 | Compatibility | Android 8.0+, phones and tablets, portrait and landscape. |
 | NFR-10 | Maintainability | UI logic in plain JavaScript without a framework; static game data isolated in `data.js`; Java limited to platform glue. |
-| NFR-11 | Deployability | Every push to `main` shall build a signed APK and publish it as a GitHub Release; version code = build number. |
-| NFR-12 | Robustness | Network or parse failures shall never crash the app; each tab shall show its own error with *Try again*. |
+| NFR-11 | Deployability | Every push to `main` shall run the automated tests and, only if they pass, build a signed APK and publish it with its SHA-256 checksum as a GitHub Release; version code = build number. |
+| NFR-12 | Robustness | Network or parse failures shall never crash the app; each tab shall show its own error with *Try again*. If the speech engine is unavailable the app shall say so instead of waiting. |
+| NFR-13 | Testability | Automated tests: JUnit tests for the on-disk store (`CacheStore`: round trip, freshness, atomic overwrite, size limits, LRU eviction, clearing, concurrency); Node tests for the type chart and game data (`data.js`); Playwright screen tests with sample data for search, filters, Pokémon page, read-aloud, moves, Smogon sets and export, name matching, Lens and updates. |
 
 ---
 
@@ -375,7 +379,7 @@ Priorities: **H** = must have, **M** = should have, **L** = nice to have.
 | `localStorage['dex.settings']` | `rate, pitch, autoRead, format, smogonRules, autoUpdate` |
 | `localStorage['dex.lastUpdateCheck']` | Time of the last update check |
 | `cache/updates/Pokedex.apk` | Downloaded update |
-| `files/net/{sha1(url[#wN])}` + `.type` | Cached response body and content type |
+| `files/net/{sha1(url[#wN])}.c2` | One cached resource: `PDX2` header line, content type, download time, then the body |
 | `cache/photos/scan.jpg`, `lens.jpg` | Last captured / forwarded photo |
 
 ### 6.4 External data shapes relied on

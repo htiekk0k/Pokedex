@@ -55,18 +55,6 @@ window.DEXDATA = (() => {
     return m;
   }
 
-  // Types a Pokémon showed in older generations (used for the list; the detail
-  // page uses PokéAPI's own history).
-  function typesInGen(types, gen) {
-    let t = types.slice();
-    if (gen < 6 && t.includes('Fairy')) {
-      t = t[0] === 'Fairy' ? ['Normal', ...t.slice(1)] : t.filter(x => x !== 'Fairy');
-    }
-    if (gen === 1) t = t.filter(x => x !== 'Dark' && x !== 'Steel');
-    if (!t.length) t = ['Normal'];
-    return [...new Set(t)];
-  }
-
   const ROMAN = ['', 'I','II','III','IV','V','VI','VII','VIII','IX'];
   const GENS = [
     null,
@@ -163,7 +151,7 @@ window.DEXDATA = (() => {
     return id.toUpperCase();
   }
 
-  return { TYPES, TYPE_COLOR, LIGHT_TYPES, typesForGen, chartForGen, effectiveness, typesInGen, ROMAN, GENS,
+  return { TYPES, TYPE_COLOR, LIGHT_TYPES, typesForGen, chartForGen, effectiveness, ROMAN, GENS,
     genOfNum, VG, VG_GEN, VG_LABEL, VG_ORDER, VERSION_GEN, VERSION_LABEL, PHYSICAL_TYPES, MOVE_TYPE_HISTORY,
     STAT_KEYS, STAT_LABEL, tierLabel };
 })();

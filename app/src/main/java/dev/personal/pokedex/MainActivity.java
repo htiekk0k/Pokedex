@@ -74,11 +74,14 @@ public class MainActivity extends Activity {
     private static final String UPDATE_REPO = "htiekk0k/Pokedex";
     private static final String ACTION_INSTALL_STATUS = "dev.personal.pokedex.INSTALL_STATUS";
     private boolean pendingInstall = false;
+    /** Checksum file published next to the APK in the latest release (null if none). */
+    private volatile String updateShaUrl = null;
 
     private WebView web;
     private NetCache net;
     private TextToSpeech tts;
-    private boolean ttsReady = false;
+    /** 0 = starting, 1 = ready, 2 = unavailable on this phone. Read from the JS thread. */
+    private volatile int ttsState = 0;
     private boolean jsReady = false;
     private final List<String> pending = new ArrayList<>();
     private Uri photoUri;
@@ -104,10 +107,11 @@ public class MainActivity extends Activity {
         setContentView(web);
 
         tts = new TextToSpeech(this, status -> {
-            if (status == TextToSpeech.SUCCESS) {
-                int r = tts.setLanguage(Locale.US);
-                ttsReady = r != TextToSpeech.LANG_MISSING_DATA && r != TextToSpeech.LANG_NOT_SUPPORTED;
-                if (!ttsReady) { tts.setLanguage(Locale.getDefault()); ttsReady = true; }
+            if (status != TextToSpeech.SUCCESS) { ttsState = 2; return; }
+            int r = tts.setLanguage(Locale.US);
+            if (r == TextToSpeech.LANG_MISSING_DATA || r == TextToSpeech.LANG_NOT_SUPPORTED) tts.setLanguage(Locale.getDefault());
+            ttsState = 1;
+            {
                 tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
                     @Override public void onStart(String id) { emit(evt("tts").put2("state", "start")); }
                     @Override public void onDone(String id) { emit(evt("tts").put2("state", "done")); }
@@ -191,15 +195,20 @@ public class MainActivity extends Activity {
                 if (!digits.isEmpty()) latest = Long.parseLong(digits);
                 String apk = null;
                 long size = 0;
+                String sha = null;
                 JSONArray assets = r.optJSONArray("assets");
                 if (assets != null) for (int i = 0; i < assets.length(); i++) {
                     JSONObject a = assets.optJSONObject(i);
-                    if (a != null && a.optString("name").endsWith(".apk")) {
+                    if (a == null) continue;
+                    String name = a.optString("name");
+                    if (name.endsWith(".apk") && apk == null) {
                         apk = a.optString("browser_download_url");
                         size = a.optLong("size");
-                        break;
+                    } else if (name.endsWith(".apk.sha256")) {
+                        sha = a.optString("browser_download_url");
                     }
                 }
+                updateShaUrl = sha;
                 long current = installedCode();
                 emit(evt("update").put2("quiet", quiet).put2("latest", latest).put2("current", current)
                         .put2("available", apk != null && latest > current).put2("url", apk == null ? "" : apk)
@@ -237,17 +246,33 @@ public class MainActivity extends Activity {
                 long total = c.getContentLengthLong();
                 long done = 0;
                 int lastPct = -1;
+                java.security.MessageDigest digest = java.security.MessageDigest.getInstance("SHA-256");
                 try (InputStream in = c.getInputStream(); java.io.FileOutputStream fo = new java.io.FileOutputStream(tmp)) {
                     byte[] buf = new byte[65536];
                     int n;
                     while ((n = in.read(buf)) > 0) {
                         fo.write(buf, 0, n);
+                        digest.update(buf, 0, n);
                         done += n;
                         int pct = total > 0 ? (int) (done * 100 / total) : -1;
                         if (pct != lastPct && (pct < 0 || pct - lastPct >= 2 || pct == 100)) {
                             lastPct = pct;
                             emit(evt("updateProgress").put2("pct", pct).put2("done", done).put2("total", total));
                         }
+                    }
+                }
+                // Compare with the checksum GitHub Actions published for this build.
+                String shaUrl = updateShaUrl;
+                if (shaUrl != null && shaUrl.startsWith("https://github.com/" + UPDATE_REPO + "/")) {
+                    String expected = fetchSmallText(shaUrl).trim();
+                    if (expected.length() >= 64) expected = expected.substring(0, 64);
+                    StringBuilder got = new StringBuilder();
+                    for (byte b : digest.digest()) got.append(String.format("%02x", b));
+                    if (!got.toString().equalsIgnoreCase(expected)) {
+                        //noinspection ResultOfMethodCallIgnored
+                        tmp.delete();
+                        emit(evt("updateError").put2("message", "The download was damaged (checksum didn't match), so it wasn't installed. Try again."));
+                        return;
                     }
                 }
                 if (out.exists()) //noinspection ResultOfMethodCallIgnored
@@ -263,6 +288,22 @@ public class MainActivity extends Activity {
                 if (c != null) c.disconnect();
             }
         }).start();
+    }
+
+    private static String fetchSmallText(String url) throws IOException {
+        HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
+        try {
+            c.setInstanceFollowRedirects(true);
+            c.setConnectTimeout(15000);
+            c.setReadTimeout(20000);
+            c.setRequestProperty("User-Agent", "PersonalPokedexApp");
+            if (c.getResponseCode() != 200) throw new IOException("HTTP " + c.getResponseCode());
+            try (InputStream in = c.getInputStream()) {
+                return new String(NetCache.readCapped(in, 4096), StandardCharsets.UTF_8);
+            }
+        } finally {
+            c.disconnect();
+        }
     }
 
     /** Hands the APK to Android's package installer (it updates in place, keeping data). */
@@ -342,6 +383,11 @@ public class MainActivity extends Activity {
             emit(evt("updateDone"));
         } else if (status == PackageInstaller.STATUS_FAILURE_ABORTED) {
             emit(evt("updateCancelled"));
+        } else if (status == PackageInstaller.STATUS_FAILURE_CONFLICT || status == PackageInstaller.STATUS_FAILURE_INCOMPATIBLE) {
+            emit(evt("updateError").put2("message", "This update is signed with a different key than the installed app, "
+                    + "so Android won't install it over the top. Uninstall Pokédex, then install the new version from GitHub Releases."));
+        } else if (status == PackageInstaller.STATUS_FAILURE_STORAGE) {
+            emit(evt("updateError").put2("message", "Not enough storage to install the update. Free up some space and try again."));
         } else {
             String msg = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE);
             emit(evt("updateError").put2("message", "Android couldn't install the update"
@@ -381,24 +427,32 @@ public class MainActivity extends Activity {
 
     /** Copies the picture into our own files so Google Lens is allowed to open it, then sends it there. */
     private void sendToLens(Uri source) {
-        File dir = new File(getCacheDir(), "photos");
-        //noinspection ResultOfMethodCallIgnored
-        dir.mkdirs();
-        File f = new File(dir, "lens.jpg");
-        Uri uri;
-        try {
-            try (InputStream in = getContentResolver().openInputStream(source);
-                 java.io.FileOutputStream out = new java.io.FileOutputStream(f)) {
-                if (in == null) throw new IOException("no stream");
-                byte[] buf = new byte[16384];
-                int n;
-                while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+        emit(evt("busy").put2("label", "Preparing photo…"));
+        new Thread(() -> {   // copying a large photo must not freeze the screen
+            File dir = new File(getCacheDir(), "photos");
+            //noinspection ResultOfMethodCallIgnored
+            dir.mkdirs();
+            File f = new File(dir, "lens.jpg");
+            Uri uri;
+            try {
+                try (InputStream in = getContentResolver().openInputStream(source);
+                     java.io.FileOutputStream out = new java.io.FileOutputStream(f)) {
+                    if (in == null) throw new IOException("no stream");
+                    byte[] buf = new byte[65536];
+                    int n;
+                    while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+                }
+                uri = FileProvider.getUriForFile(this, getPackageName() + ".files", f);
+            } catch (Exception e) {
+                emit(evt("error").put2("message", "Couldn't open that picture."));
+                return;
             }
-            uri = FileProvider.getUriForFile(this, getPackageName() + ".files", f);
-        } catch (IOException e) {
-            emit(evt("error").put2("message", "Couldn't open that picture."));
-            return;
-        }
+            final Uri shared = uri;
+            runOnUiThread(() -> openLensWith(shared));
+        }).start();
+    }
+
+    private void openLensWith(Uri uri) {
         clipBeforeLens = readClipboard();
         String[] targets = {GOOGLE_APP, LENS_APP};
         for (String pkg : targets) {
@@ -429,7 +483,8 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
-        if (tts != null) { tts.stop(); tts.shutdown(); }
+        if (tts != null) { tts.stop(); tts.shutdown(); tts = null; }
+        ttsState = 2;
         if (recognizer != null) recognizer.close();
         super.onDestroy();
     }
@@ -558,16 +613,23 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public boolean speak(String text, float rate, float pitch) {
-            if (!ttsReady) { toast("Voice is still loading. Try again in a second."); return false; }
-            tts.setSpeechRate(rate);
-            tts.setPitch(pitch);
-            tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "dex");
+            if (ttsState == 2) {
+                toast("Text-to-speech isn't available. Turn on a speech engine in Android Settings → Text-to-speech.");
+                return false;
+            }
+            if (ttsState == 0) { toast("Voice is still loading. Try again in a second."); return false; }
+            runOnUiThread(() -> {   // TextToSpeech is only touched on the main thread
+                if (tts == null) return;
+                tts.setSpeechRate(rate);
+                tts.setPitch(pitch);
+                tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "dex");
+            });
             return true;
         }
 
         @JavascriptInterface
         public void stopSpeaking() {
-            if (tts != null) tts.stop();
+            runOnUiThread(() -> { if (tts != null) tts.stop(); });
             emit(evt("tts").put2("state", "done"));
         }
 
@@ -632,23 +694,12 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public void openUrl(String url) {
+            Uri u = url == null ? null : Uri.parse(url);
+            String scheme = u == null || u.getScheme() == null ? "" : u.getScheme().toLowerCase(Locale.ROOT);
+            if (!scheme.equals("https") && !scheme.equals("http")) return;   // web links only
             runOnUiThread(() -> {
-                try { startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url))); }
+                try { startActivity(new Intent(Intent.ACTION_VIEW, u)); }
                 catch (ActivityNotFoundException e) { toast("No browser found."); }
-            });
-        }
-
-        @JavascriptInterface
-        public void openLens() {
-            runOnUiThread(() -> {
-                Intent i = getPackageManager().getLaunchIntentForPackage("com.google.ar.lens");
-                if (i == null) {
-                    i = new Intent(Intent.ACTION_VIEW, Uri.parse("googleapp://lens"));
-                }
-                try { startActivity(i); }
-                catch (ActivityNotFoundException e) {
-                    toast("Open Google Lens or Circle to Search, then share the result to Pokédex.");
-                }
             });
         }
 
@@ -707,6 +758,10 @@ public class MainActivity extends Activity {
                 return net.fetch(target, ttl, (int) parseLong(u.getQueryParameter("w"), 0));
             }
             String asset = path.equals("/") ? "index.html" : path.substring(1);
+            // Only plain file names inside www/ (no "..", backslashes or odd characters).
+            if (!asset.matches("[A-Za-z0-9_\\-]+(/[A-Za-z0-9_\\-]+)*\\.[A-Za-z0-9]+") || asset.contains("..")) {
+                return NetCache.error(404, "Not found");
+            }
             try {
                 InputStream in = getAssets().open("www/" + asset);
                 return new WebResourceResponse(NetCache.mimeFor(asset), "utf-8", in);

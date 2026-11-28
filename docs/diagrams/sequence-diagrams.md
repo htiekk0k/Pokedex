@@ -170,6 +170,8 @@ sequenceDiagram
   loop every ~2 %
     Activity->>UI: onNative({type:'updateProgress', pct})
   end
+  Activity->>GH: GET Pokedex.apk.sha256
+  Activity->>Activity: SHA-256 matches? (else delete and report)
   Activity->>Activity: save cache/updates/Pokedex.apk
   opt install permission not yet granted
     Activity->>UI: onNative({type:'updatePermission'})
